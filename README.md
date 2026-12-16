@@ -1,6 +1,6 @@
 # ClassicGL
 
-Official Windows x64 player downloads. No compiler, MSYS2 or GitHub account is needed.
+Official Windows x64 and native macOS preview player downloads. A verified downloadable game package requires no compiler, MSYS2, Homebrew or GitHub account.
 
 ## Latest development preview (Society, singleplayer and multiplayer)
 
@@ -18,6 +18,21 @@ For a new player, download the full `ClassicGL-Windows-x64.zip` from the preview
 4. After the update completes, always open the root `PLAY.bat` in that original folder.
 
 The updater recognizes older standalone installations and preview version folders, recovers a missing or invalid installed-version pointer, verifies the downloaded package and checks that it can start before switching versions. It copies the active installation's data, including saved worlds, custom assets, settings, and Society checkpoints, without overwriting original saves. Old versions remain available on disk. If downloading or validation fails, the previous game remains playable. Do not extract a full game ZIP over an existing folder, since that could replace its version pointer.
+
+## macOS preview — Apple Silicon and Intel
+
+Native builds are prepared separately for the two Mac architectures. The links below become available after the first successful native build and package verification; an absent download means that architecture has not yet been published.
+
+| Mac type (Apple menu → About This Mac) | Download |
+| --- | --- |
+| Apple M-series chip | [ClassicGL-Mac-Apple-Silicon.zip](https://github.com/antfeeber/ClassicGL-Players/releases/download/mac-crossplay-test/ClassicGL-Mac-Apple-Silicon.zip) |
+| Intel processor | [ClassicGL-Mac-Intel.zip](https://github.com/antfeeber/ClassicGL-Players/releases/download/mac-crossplay-test/ClassicGL-Mac-Intel.zip) |
+
+[Mac preview releases](https://github.com/antfeeber/ClassicGL-Players/releases/tag/mac-crossplay-test) (available after the first successful publication).
+
+Extract the correct ZIP and open **ClassicGL.app** in Finder. These preview apps are ad-hoc signed, not Apple Developer ID notarized, so macOS may warn about them. Do not disable security protections. The app stores worlds and settings in `~/Library/Application Support/ClassicGL`; the Mac updater offers verified newer apps alongside the current app and leaves the old app and game data intact.
+
+Mac builds use the same core simulation, physics and multiplayer protocol as the Windows preview. Use matching source revisions for multiplayer; real cross-device gameplay and older macOS compatibility still require hardware testing. The Windows WebView2 interactive browser/display is not available on Mac; asset imports use Finder.
 
 ## Previous stable download
 
