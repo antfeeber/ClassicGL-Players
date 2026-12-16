@@ -1,13 +1,135 @@
-# Standalone multiplayer TEST channel bootstrap (Windows PowerShell 5.1).
+# ClassicGL preview updater (Windows PowerShell 5.1).
+param([string]$InstallFolder='', [switch]$ChooseFolder, [switch]$SelfTest)
 $ErrorActionPreference='Stop'
+function Is-Reparse([string]$path){
+ if(!(Test-Path -LiteralPath $path)){return $false}
+ return [bool]((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)
+}
+function Test-Game([string]$folder){
+ return ((Test-Path -LiteralPath (Join-Path $folder 'build\ClassicGL.exe') -PathType Leaf) -and !(Is-Reparse $folder))
+}
+function Get-Installed([string]$folder){
+ $dirs=Join-Path $folder 'versions'
+ $pointer=Join-Path $folder 'installed-version.txt'
+ if((Test-Path -LiteralPath $pointer -PathType Leaf) -and !(Is-Reparse $pointer)){
+  $v=([string](Get-Content -LiteralPath $pointer -TotalCount 1)).Trim()
+  if($v -match '^[0-9]{17}$' -and (Test-Game (Join-Path $dirs $v))){return @{Version=$v;Game=(Join-Path $dirs $v)}}
+ }
+ if((Test-Path -LiteralPath $dirs -PathType Container) -and !(Is-Reparse $dirs)){
+  $candidate=Get-ChildItem -LiteralPath $dirs -Directory | Where-Object {$_.Name -match '^[0-9]{17}$' -and (Test-Game $_.FullName)} | Sort-Object Name -Descending | Select-Object -First 1
+  if($candidate){return @{Version=$candidate.Name;Game=$candidate.FullName}}
+ }
+ if(Test-Game $folder){return @{Version='';Game=$folder}}
+ return $null
+}
+function Copy-SaveTree([string]$source,[string]$target){
+ if(!(Test-Path -LiteralPath $source -PathType Container)){return}
+ if(Is-Reparse $source){throw "Cannot migrate linked data directory: $source"}
+ if(Test-Path -LiteralPath $target){throw 'New package unexpectedly contains player data'}
+ New-Item -ItemType Directory -Path $target|Out-Null
+ foreach($item in Get-ChildItem -LiteralPath $source -Force){
+  if($item.Attributes -band [IO.FileAttributes]::ReparsePoint){throw "Cannot migrate linked player data: $($item.Name)"}
+  $dest=Join-Path $target $item.Name
+  if($item.PSIsContainer){Copy-SaveTree $item.FullName $dest}
+  else{Copy-Item -LiteralPath $item.FullName -Destination $dest -Force}
+ }
+}
+function Set-InstalledVersion([string]$folder,[string]$v){
+ $pointer=Join-Path $folder 'installed-version.txt'
+ $tmp=Join-Path $folder ('.pointer-'+[guid]::NewGuid().ToString('N'))
+ try{
+  Set-Content -LiteralPath $tmp -Value $v -Encoding ASCII
+  if(Test-Path -LiteralPath $pointer){
+   if(Is-Reparse $pointer){throw 'Linked version pointer is unsupported'}
+   [IO.File]::Replace($tmp,$pointer,($pointer+'.previous-'+[guid]::NewGuid().ToString('N')))
+  }else{[IO.File]::Move($tmp,$pointer)}
+ }finally{if(Test-Path -LiteralPath $tmp){Remove-Item -LiteralPath $tmp -Force}}
+}
+function Install-Launcher([string]$folder){
+ # The separate setup can target an existing folder without first overwriting its launcher.
+ if([IO.Path]::GetFullPath($folder).TrimEnd('\') -ieq [IO.Path]::GetFullPath($PSScriptRoot).TrimEnd('\')){return}
+ $backup=Join-Path $folder ('.launcher-backup-'+[guid]::NewGuid().ToString('N'))
+ New-Item -ItemType Directory -Path $backup|Out-Null
+ $files=@('Updater.ps1','ClassicGL.vbs','PLAY.bat')
+ foreach($name in $files){
+  $source=Join-Path $PSScriptRoot $name
+  $target=Join-Path $folder $name
+  if(!(Test-Path -LiteralPath $source -PathType Leaf) -or (Is-Reparse $target)){throw "Cannot replace launcher $name"}
+  if(Test-Path -LiteralPath $target){Copy-Item -LiteralPath $target -Destination $backup}
+ }
+ $changed=@()
+ try{
+  foreach($name in $files){
+   $target=Join-Path $folder $name
+   $new=Join-Path $folder ('.launcher-'+[guid]::NewGuid().ToString('N'))
+   Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $new
+   try{
+    if(Test-Path -LiteralPath $target){[IO.File]::Replace($new,$target,$null)}else{[IO.File]::Move($new,$target)}
+    $changed+=@($name)
+   }finally{if(Test-Path -LiteralPath $new){Remove-Item -LiteralPath $new -Force}}
+  }
+ }catch{
+  foreach($name in $changed){
+   $target=Join-Path $folder $name; $original=Join-Path $backup $name
+   if(Test-Path -LiteralPath $original){Copy-Item -LiteralPath $original -Destination $target -Force}else{Remove-Item -LiteralPath $target -Force}
+  }
+  throw
+ }
+}
+if($SelfTest){
+ $sandbox=Join-Path ([IO.Path]::GetTempPath()) ('ClassicGL-updater-test-'+[guid]::NewGuid().ToString('N'))
+ try{
+  $a='20261127081148502';$b='20261128112703712'
+  foreach($game in @($sandbox,(Join-Path $sandbox "versions\$a"),(Join-Path $sandbox "versions\$b"))){
+   New-Item -ItemType Directory -Path (Join-Path $game 'build') -Force|Out-Null
+   Set-Content -LiteralPath (Join-Path $game 'build\ClassicGL.exe') -Value 'test only'
+  }
+  Set-InstalledVersion $sandbox $a
+  if((Get-Installed $sandbox).Version -ne $a){throw 'Valid active version not respected'}
+  Set-InstalledVersion $sandbox '00000000000000000'
+  if((Get-Installed $sandbox).Version -ne $b){throw 'Missing pointer recovery failed'}
+  $legacy=Join-Path $sandbox 'legacy'
+  New-Item -ItemType Directory -Path (Join-Path $legacy 'build') -Force|Out-Null
+  Set-Content -LiteralPath (Join-Path $legacy 'build\ClassicGL.exe') -Value 'test'
+  if((Get-Installed $legacy).Game -ne $legacy){throw 'Legacy installation not detected'}
+  $data=Join-Path $legacy 'data';$save=Join-Path $data 'society\run-1'
+  New-Item -ItemType Directory -Path $save -Force|Out-Null
+  Set-Content -LiteralPath (Join-Path $save 'checkpoint-1.json') -Value '{"saved":true}'
+  $target=Join-Path $sandbox 'copied'
+  Copy-SaveTree $data $target
+  if(!(Test-Path -LiteralPath (Join-Path $target 'society\run-1\checkpoint-1.json')) -or !(Test-Path -LiteralPath (Join-Path $save 'checkpoint-1.json'))){throw 'Save copy failed'}
+  $rejected=$false
+  try{Copy-SaveTree $data $target}catch{$rejected=$true}
+  if(!$rejected){throw 'Existing data overwrite was not rejected'}
+  Set-InstalledVersion $sandbox $b
+  if((Get-Installed $sandbox).Version -ne $b){throw 'Pointer activation failed'}
+  Write-Host 'Updater migration, recovery, save protection and activation self-test passed.'
+ }finally{if(Test-Path -LiteralPath $sandbox){Remove-Item -LiteralPath $sandbox -Recurse -Force}}
+ exit 0
+}
 $root=$PSScriptRoot
 $base='https://github.com/antfeeber/ClassicGL-Players/releases/download/multiplayer-test/'
-$versions=Join-Path $root 'versions'
-$pointer=Join-Path $root 'installed-version.txt'
-New-Item -ItemType Directory -Force -Path $versions|Out-Null
 $lock=$null;$form=$null;$stage=$null;$download=$null
 try{
+ if($ChooseFolder){
+  Add-Type -AssemblyName System.Windows.Forms
+  $dialog=New-Object Windows.Forms.FolderBrowserDialog
+  $dialog.Description='Select the root folder of your existing ClassicGL installation (the folder containing PLAY.bat or versions).'
+  $dialog.ShowNewFolderButton=$false
+  try{if($dialog.ShowDialog() -ne [Windows.Forms.DialogResult]::OK){exit 0};$InstallFolder=$dialog.SelectedPath}finally{$dialog.Dispose()}
+ }
+ if($InstallFolder){$root=(Resolve-Path -LiteralPath $InstallFolder).Path}
+ if((Test-Path -LiteralPath (Join-Path $root '.git')) -or (Test-Path -LiteralPath (Join-Path $root 'src\main.cpp'))){throw 'Select the player installation, not the developer source repository.'}
+ $versions=Join-Path $root 'versions'
+ if((Is-Reparse $root) -or (Is-Reparse $versions)){throw 'Linked installation directories are unsupported'}
+ if($InstallFolder -and !(Get-Installed $root)){throw 'The selected folder does not contain an existing ClassicGL game'}
+ New-Item -ItemType Directory -Force -Path $versions|Out-Null
  $lock=[IO.File]::Open((Join-Path $root 'player.lock'),[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+ # Avoid migrating saves while the old game is running.
+ foreach($process in Get-Process -Name ClassicGL -ErrorAction SilentlyContinue){
+  try{$path=$process.Path}catch{$path=$null}
+  if($path -and $path.StartsWith(($root.TrimEnd('\')+'\'),[StringComparison]::OrdinalIgnoreCase)){throw 'Close ClassicGL in this folder before updating.'}
+ }
  Add-Type -AssemblyName System.Windows.Forms
  Add-Type -AssemblyName System.Drawing
  Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -36,10 +158,10 @@ try{
    }finally{$out.Dispose();$input.Dispose()}
   }finally{$res.Dispose()}
  }
- function Installed([string]$v){return ($v -match '^[0-9]{17}$' -and (Test-Path -LiteralPath (Join-Path $versions "$v\build\ClassicGL.exe") -PathType Leaf) -and (Test-Path -LiteralPath (Join-Path $versions "$v\src\crash_reporter.ps1") -PathType Leaf))}
- $current=''
- if(Test-Path -LiteralPath $pointer){$current=([string](Get-Content -LiteralPath $pointer -TotalCount 1)).Trim()}
- if(!(Installed $current)){$current=''}
+ $installed=Get-Installed $root
+ $current=if($installed){[string]$installed.Version}else{''}
+ $game=if($installed){$installed.Game}else{$null}
+ $canInstall=$true
  $feedFile=Join-Path $root ('feed-'+[guid]::NewGuid().ToString('N')+'.tmp')
  try{
   Fetch ($base+'classicgl-update.json') $feedFile 16384
@@ -50,9 +172,13 @@ try{
   $size=[long]$feed.bytes
   if($feed.schema -ne 1 -or $feed.channel -cne 'multiplayer-test' -or $v -notmatch '^[0-9]{17}$' -or $name -cne ('ClassicGL-Multiplayer-'+$v+'.zip') -or $sha -notmatch '^[a-fA-F0-9]{64}$' -or $size -lt 1 -or $size -gt 300MB){throw 'Invalid multiplayer update feed'}
  }catch{
-  throw ('Multiplayer update feed is unavailable. No files were changed. Ask the host to publish the test build. '+$_.Exception.Message)
+  if(!$game){throw ('Update feed unavailable and no installed game was found. '+$_.Exception.Message)}
+  $canInstall=$false
+  Status 100 'Update unavailable; keeping installed game.'
+  Write-Warning $_.Exception.Message
  }finally{Remove-Item -LiteralPath $feedFile -Force -ErrorAction SilentlyContinue}
- if(!$current -or [string]::CompareOrdinal($v,$current) -gt 0){
+ if($canInstall -and (!$current -or [string]::CompareOrdinal($v,$current) -gt 0)){
+  try{
   $download=Join-Path $root ('download-'+[guid]::NewGuid().ToString('N')+'.zip')
   Status 0 'Downloading ClassicGL update...'
   Fetch ($base+$name) $download 300MB $size
@@ -65,6 +191,10 @@ try{
    $seen=@{};$total=0L
    if($archive.Entries.Count -gt 10000){throw 'Too many files'}
    foreach($entry in $archive.Entries){
+    if($entry.PSObject.Properties['ExternalAttributes']){
+     $kind=($entry.ExternalAttributes -shr 16) -band 0xF000
+     if($kind -eq 0xA000){throw 'Archive contains a symbolic link'}
+    }
     $n=$entry.FullName.Replace('\','/')
     if(!$n.StartsWith('ClassicGL-Network-Lab/',[StringComparison]::Ordinal)){throw 'Unexpected package root'}
     $rel=$n.Substring('ClassicGL-Network-Lab/'.Length).TrimEnd('/')
@@ -91,22 +221,48 @@ try{
   $psi.FileName=Join-Path $stage 'build\ClassicGL.exe';$psi.WorkingDirectory=$stage;$psi.Arguments='--bundle-check';$psi.UseShellExecute=$false
   $check=[Diagnostics.Process]::Start($psi)
   try{if(!$check.WaitForExit(60000)){$check.Kill();throw 'Update smoke test timed out'};if($check.ExitCode -ne 0){throw 'Update smoke test failed'}}finally{$check.Dispose()}
-  # Migrate a legacy standalone install if the updater is extracted beside
-  # its PLAY.bat. Retain the original data and never overwrite an active save.
-  $oldData=if($current){Join-Path $versions "$current\data"}else{Join-Path $root 'data'}
-  if(Test-Path -LiteralPath $oldData -PathType Container){Copy-Item -LiteralPath $oldData -Destination $stage -Recurse -Force}
+  # Copy the active game's data (including Society) without modifying the original.
+  if($game){Status 100 'Preserving saved worlds and settings...';Copy-SaveTree (Join-Path $game 'data') (Join-Path $stage 'data')}
   $final=Join-Path $versions $v
-  if(Test-Path -LiteralPath $final){throw 'Version directory already exists; previous installation is unchanged'}
-  Move-Item -LiteralPath $stage -Destination $final;$stage=$null
-  $tmp=$pointer+'.tmp';Set-Content -LiteralPath $tmp -Value $v -Encoding ASCII
-  if(Test-Path -LiteralPath $pointer){[IO.File]::Replace($tmp,$pointer,$pointer+'.previous')}else{[IO.File]::Move($tmp,$pointer)}
-  $current=$v
- }elseif([string]::CompareOrdinal($v,$current) -lt 0){throw 'Server offered an older build. No downgrade performed'}
+  $prior=$null
+  if(Test-Path -LiteralPath $final){
+   if(Is-Reparse $final){throw 'Version directory is a link'}
+   # Preserve a completed download from an interrupted activation, including its saves.
+   $prior=Join-Path $versions ('.retained-'+$v+'-'+[guid]::NewGuid().ToString('N'))
+   Move-Item -LiteralPath $final -Destination $prior
+  }
+  try{
+   Move-Item -LiteralPath $stage -Destination $final;$stage=$null
+   Set-InstalledVersion $root $v
+  }catch{
+   if($prior -and !(Test-Path -LiteralPath $final)){Move-Item -LiteralPath $prior -Destination $final}
+   throw
+  }
+  $current=$v;$game=$final
+  }catch{
+   if(!$game){throw}
+   Status 100 'Update failed; keeping installed game.'
+   Write-Warning $_.Exception.Message
+   [Windows.Forms.MessageBox]::Show(('Update could not be installed. Your previous game and saves are unchanged. '+$_.Exception.Message),'ClassicGL','OK','Warning')|Out-Null
+  }
+ }elseif($canInstall -and $current -and [string]::CompareOrdinal($v,$current) -lt 0){
+  Status 100 'Installed game is newer; no downgrade.'
+ }
+ if(!$game){throw 'No playable game was found'}
+ if($current){
+  # Restore a missing pointer if a previously installed version was recovered.
+  $pointer=Join-Path $root 'installed-version.txt'
+  if(!(Test-Path -LiteralPath $pointer) -or ([string](Get-Content -LiteralPath $pointer -TotalCount 1)).Trim() -ne $current){Set-InstalledVersion $root $current}
+  if($InstallFolder){Install-Launcher $root}
+ }
  Status 100 'Starting ClassicGL...'
  $form.Close();$form.Dispose();$form=$null
- $game=Join-Path $versions $current
  $ps=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
- $p=Start-Process -FilePath $ps -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',('"'+(Join-Path $game 'src\crash_reporter.ps1')+'"')) -WorkingDirectory $game -WindowStyle Hidden -Wait -PassThru
+ $env:CLASSICGL_PERF_OUTPUT=Join-Path $root 'performance-reports'
+ $reporter=Join-Path $game 'src\crash_reporter.ps1'
+ if(Test-Path -LiteralPath $reporter -PathType Leaf){
+  $p=Start-Process -FilePath $ps -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',('"'+$reporter+'"')) -WorkingDirectory $game -WindowStyle Hidden -Wait -PassThru
+ }else{$p=Start-Process -FilePath (Join-Path $game 'build\ClassicGL.exe') -WorkingDirectory $game -Wait -PassThru}
  if($p.ExitCode -ne 0){throw 'Game exited abnormally. See crash-reports in the installed version folder.'}
 }catch{
  try{Add-Type -AssemblyName System.Windows.Forms;[Windows.Forms.MessageBox]::Show($_.Exception.Message,'ClassicGL','OK','Warning')|Out-Null}catch{Write-Host $_}

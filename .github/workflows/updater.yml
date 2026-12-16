@@ -1,0 +1,33 @@
+name: Verify and publish preview updater
+on:
+  push:
+    branches: [main]
+    paths: ['Updater.ps1', 'UPDATE_EXISTING.bat', 'ClassicGL.vbs', 'PLAY.bat', '.github/workflows/updater.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: classicgl-preview-updater
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test legacy and versioned player data migration
+        shell: powershell
+        run: |
+          & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File Updater.ps1 -SelfTest
+          if($LASTEXITCODE -ne 0){throw 'Updater self-test failed'}
+      - name: Package and publish tested updater
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          Compress-Archive -Path Updater.ps1,UPDATE_EXISTING.bat,ClassicGL.vbs,PLAY.bat,README.md -DestinationPath ClassicGL-Setup.zip
+          gh release upload multiplayer-test ClassicGL-Setup.zip --repo antfeeber/ClassicGL-Players --clobber
+          if($LASTEXITCODE -ne 0){throw 'Updater asset publication failed'}
