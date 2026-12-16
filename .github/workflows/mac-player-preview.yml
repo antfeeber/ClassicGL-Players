@@ -1,11 +1,8 @@
 name: Build Mac player previews (free standard runners)
 
 # Only trusted maintainers can dispatch from the public distribution repo.
-# No pull-request or fork trigger. One-time maintainer push for authorization diagnosis.
+# No pull-request, fork, or push trigger. Private source is never uploaded.
 on:
-  push:
-    branches: [main]
-    paths: ['.github/workflows/mac-player-preview.yml']
   workflow_dispatch:
     inputs:
       architecture:
