@@ -1,0 +1,177 @@
+name: Build Mac player previews (free standard runners)
+
+# Only trusted maintainers can dispatch from the public distribution repo.
+# No pull-request, fork, or push trigger. Private source is never uploaded.
+on:
+  workflow_dispatch:
+    inputs:
+      architecture:
+        description: Mac architecture
+        type: choice
+        options: [both, arm64, x86_64]
+        default: both
+
+permissions:
+  contents: read
+concurrency:
+  group: mac-player-publication
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    if: github.repository == 'antfeeber/ClassicGL-Players' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: mac-preview
+    timeout-minutes: 5
+    outputs:
+      commit: ${{ steps.source.outputs.commit }}
+    steps:
+      - name: Select one exact private testing revision
+        id: source
+        env:
+          GH_TOKEN: ${{ secrets.CLASSICGL_SOURCE_READ_TOKEN }}
+          GH_PROMPT_DISABLED: '1'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$GH_TOKEN" ]]; then
+            echo "::error::Configure the read-only CLASSICGL_SOURCE_READ_TOKEN environment secret first."
+            exit 1
+          fi
+          if ! commit="$(gh api repos/antfeeber/ClassicGL/git/ref/heads/testing --jq '.object.sha' 2>/dev/null)" || [[ ! "$commit" =~ ^[a-f0-9]{40}$ ]]; then
+            echo "::error::Cannot read the private testing revision. Check the token scope, expiry, and environment access."
+            exit 1
+          fi
+          printf 'commit=%s\n' "$commit" >> "$GITHUB_OUTPUT"
+          echo "Selected one source revision for every requested architecture."
+
+  mac:
+    needs: resolve
+    if: github.repository == 'antfeeber/ClassicGL-Players' && github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJSON(inputs.architecture == 'arm64' && '["arm64"]' || inputs.architecture == 'x86_64' && '["x86_64"]' || '["arm64","x86_64"]') }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'macos-15' || 'macos-15-intel' }}
+    environment: mac-preview
+    # This job may write releases only in ClassicGL-Players, never in the private repo.
+    # No artifacts or caches: only the validated release ZIPs and feed are uploaded.
+    permissions:
+      contents: write
+    timeout-minutes: 95
+    env:
+      EXPECTED_ARCH: ${{ matrix.arch }}
+      SOURCE_COMMIT: ${{ needs.resolve.outputs.commit }}
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      GH_PROMPT_DISABLED: '1'
+    steps:
+      - name: Preflight standard Mac runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "$EXPECTED_ARCH"
+          command -v gh >/dev/null
+          xcode-select -p >/dev/null
+          brew --version
+          sw_vers
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check out exact private source without persisting credentials
+        env:
+          GH_TOKEN: ${{ secrets.CLASSICGL_SOURCE_READ_TOKEN }}
+          GIT_TERMINAL_PROMPT: '0'
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ -n "$GH_TOKEN" && "$SOURCE_COMMIT" =~ ^[a-f0-9]{40}$ ]]
+          # Authenticate only for this fetch, with an in-memory credential helper.
+          # Keep Git diagnostics off the public workflow log.
+          git init -q private
+          git -C private remote add origin https://github.com/antfeeber/ClassicGL.git
+          if ! git -C private -c credential.helper= -c credential.helper='!gh auth git-credential' fetch --quiet --no-tags --depth=1 origin "$SOURCE_COMMIT" >"$RUNNER_TEMP/classicgl-checkout.log" 2>&1; then
+            echo "::error::Private source checkout failed. Check the read-only token."
+            exit 1
+          fi
+          if ! git -C private checkout --quiet --detach FETCH_HEAD >>"$RUNNER_TEMP/classicgl-checkout.log" 2>&1; then
+            echo "::error::Private source could not be checked out."
+            exit 1
+          fi
+          test "$(git -C private rev-parse HEAD)" = "$SOURCE_COMMIT"
+          echo "Exact private source revision checked out."
+      - name: Compile and run native regression tests
+        working-directory: private
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Compiler diagnostics can contain proprietary code. Never display, cache, or upload them.
+          if ! bash BUILD.command >"$RUNNER_TEMP/classicgl-compile.log" 2>&1; then
+            echo "::error::Native compilation or regression tests failed. Raw diagnostics are not published from this public workflow."
+            exit 1
+          fi
+          echo "Native compilation and regression checks passed."
+      - name: Package, sign and verify a relocated application
+        working-directory: private
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! python3 src/package_mac.py >"$RUNNER_TEMP/classicgl-package.log" 2>&1; then
+            echo "::error::Native app packaging, code signing, or relocated application verification failed."
+            exit 1
+          fi
+          echo "Native app packaging and relocated application verification passed."
+      - name: Verify the distribution archive and update manifest
+        working-directory: private
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$((GITHUB_RUN_ID * 1000 + GITHUB_RUN_ATTEMPT))
+          mkdir -p "incoming/$EXPECTED_ARCH"
+          if ! (python3 tests/test_stage_mac_update.py &&
+                cp releases/mac/*.zip "incoming/$EXPECTED_ARCH/" &&
+                python3 tools/stage_mac_update.py incoming distribution "$SOURCE_COMMIT" "$version" --arch "$EXPECTED_ARCH") >"$RUNNER_TEMP/classicgl-stage.log" 2>&1; then
+            echo "::error::Distribution archive or update manifest verification failed."
+            exit 1
+          fi
+          echo "Verified app ZIP and architecture-specific update manifest."
+      - name: Refuse to publish a superseded source revision
+        env:
+          GH_TOKEN: ${{ secrets.CLASSICGL_SOURCE_READ_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! head="$(gh api repos/antfeeber/ClassicGL/git/ref/heads/testing --jq '.object.sha' 2>/dev/null)" || [[ "$head" != "$SOURCE_COMMIT" ]]; then
+            echo "::error::Testing revision changed or cannot be verified. Run a fresh preview build."
+            exit 1
+          fi
+      - name: Publish only the verified Mac package and update feed
+        working-directory: private
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # This short-lived token is scoped to the public distribution repository.
+          if ! bash tools/publish_mac_release.sh distribution >"$RUNNER_TEMP/classicgl-publish.log" 2>&1; then
+            echo "::error::Publishing failed. Check the public repository's Actions write permissions and release assets."
+            exit 1
+          fi
+          case "$EXPECTED_ARCH" in
+            arm64) filename=ClassicGL-Mac-Apple-Silicon.zip ;;
+            x86_64) filename=ClassicGL-Mac-Intel.zip ;;
+            *) exit 1 ;;
+          esac
+          # Confirm that the intended ZIP and feed are actually attached to the public release.
+          if ! gh release view mac-crossplay-test --repo antfeeber/ClassicGL-Players --json assets --jq '.assets[].name' >"$RUNNER_TEMP/classicgl-release-assets.txt" 2>/dev/null ||
+             ! grep -Fxq "$filename" "$RUNNER_TEMP/classicgl-release-assets.txt" ||
+             ! grep -Fxq "mac-update-$EXPECTED_ARCH.json" "$RUNNER_TEMP/classicgl-release-assets.txt"; then
+            echo "::error::Published release is missing the expected package or update feed."
+            exit 1
+          fi
+          echo "Verified public download: $filename"
+      - name: Remove transient private source and logs
+        if: always()
+        shell: bash
+        run: |
+          rm -rf -- "$GITHUB_WORKSPACE/private"
+          rm -f -- "$RUNNER_TEMP"/classicgl-{checkout,compile,package,stage,publish}.log "$RUNNER_TEMP/classicgl-release-assets.txt"
