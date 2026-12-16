@@ -1,8 +1,11 @@
 name: Build Mac player previews (free standard runners)
 
 # Only trusted maintainers can dispatch from the public distribution repo.
-# No pull-request, fork, or push trigger. Private source is never uploaded.
+# No pull-request or fork trigger. One-time maintainer push for authorization diagnosis.
 on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/mac-player-preview.yml']
   workflow_dispatch:
     inputs:
       architecture:
@@ -38,8 +41,40 @@ jobs:
             echo "::error::Configure the read-only CLASSICGL_SOURCE_READ_TOKEN environment secret first."
             exit 1
           fi
-          if ! commit="$(gh api repos/antfeeber/ClassicGL/git/ref/heads/testing --jq '.object.sha' 2>/dev/null)" || [[ ! "$commit" =~ ^[a-f0-9]{40}$ ]]; then
-            echo "::error::Cannot read the private testing revision. Check the token scope, expiry, and environment access."
+          response="$(mktemp)"
+          trap 'rm -f "$response"' EXIT
+          request() {
+            curl --silent --show-error --connect-timeout 15 --max-time 45 \
+              --proto '=https' --tlsv1.2 \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H 'Accept: application/vnd.github+json' \
+              -H 'X-GitHub-Api-Version: 2022-11-28' \
+              --output "$response" --write-out '%{http_code}' \
+              "https://api.github.com/repos/antfeeber/ClassicGL$1" 2>/dev/null
+          }
+          if ! status="$(request '')"; then
+            echo "::error::Network error confirming private repository access."
+            exit 1
+          fi
+          case "$status" in
+            200) echo "Private repository access: OK." ;;
+            401) echo "::error::HTTP 401: Token is invalid, expired, revoked, or was pasted incorrectly."; exit 1 ;;
+            403) echo "::error::HTTP 403: Token access is forbidden or restricted. Check approval and repository access."; exit 1 ;;
+            404) echo "::error::HTTP 404: Token cannot see the private ClassicGL repository. Choose resource owner antfeeber and select ClassicGL."; exit 1 ;;
+            *) echo "::error::Private repository metadata request returned HTTP $status."; exit 1 ;;
+          esac
+          if ! status="$(request '/git/ref/heads/testing')"; then
+            echo "::error::Network error reading private testing revision."
+            exit 1
+          fi
+          case "$status" in
+            200) ;;
+            401) echo "::error::HTTP 401: Token failed authentication for the private branch."; exit 1 ;;
+            403|404) echo "::error::HTTP $status: Repository is visible, but the testing branch cannot be read. Grant Contents: Read-only on ClassicGL."; exit 1 ;;
+            *) echo "::error::Private branch request returned HTTP $status."; exit 1 ;;
+          esac
+          if ! commit="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["object"]["sha"])' "$response" 2>/dev/null)" || [[ ! "$commit" =~ ^[a-f0-9]{40}$ ]]; then
+            echo "::error::Private branch returned an invalid revision."
             exit 1
           fi
           printf 'commit=%s\n' "$commit" >> "$GITHUB_OUTPUT"
