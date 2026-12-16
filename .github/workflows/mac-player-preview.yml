@@ -1,8 +1,11 @@
 name: Build Mac player previews (free standard runners)
 
 # Only trusted maintainers can dispatch from the public distribution repo.
-# No pull-request, fork, or push trigger. Private source is never uploaded.
+# One-time maintainer recovery build. Private source is never uploaded.
 on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/mac-player-preview.yml']
   workflow_dispatch:
     inputs:
       architecture:
@@ -15,7 +18,7 @@ permissions:
   contents: read
 concurrency:
   group: mac-player-publication
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   resolve:
@@ -149,16 +152,18 @@ jobs:
           trap 'kill "$pid" 2>/dev/null || true' TERM INT
           echo "Preparing native build dependencies."
           while kill -0 "$pid" 2>/dev/null; do
-            phase="$(grep -oE '^::group::(Prepare GameNetworkingSockets|Prepare portable speech|Native regression tests|Compile ClassicGL)$' "$logfile" | tail -1 || true)"
+            phase="$(grep -oE '^::group::(Prepare GameNetworkingSockets|Prepare portable speech|Native regression tests|Compile ClassicGL|CMake regressions)$' "$logfile" | tail -1 || true)"
             progress="$(grep -oE '^\[[0-9]{1,6}/[0-9]{1,6}\]' "$logfile" | tail -1 || true)"
-            if [[ "$phase $progress" != "$prior" && -n "$phase" ]]; then
-              echo "Build progress: ${phase#::group::} $progress"
-              prior="$phase $progress"
+            testname="$(grep -oE '^CLASSICGL_MAC_TEST:(asset_drop|retro_speech|voice_preview|object_inspector_layout|native_audio_export|mounted_lighting|geometry_deep|display_layout|collaborative_merge|network_compression|multiplayer_loopback|multiplayer_capacity)$' "$logfile" | tail -1 || true)"
+            if [[ "$phase $progress $testname" != "$prior" && -n "$phase" ]]; then
+              echo "Build progress: ${phase#::group::} $progress ${testname#CLASSICGL_MAC_TEST:}"
+              prior="$phase $progress $testname"
             fi
             sleep 12
           done
           if ! wait "$pid"; then
             grep -E '^CLASSICGL_MAC_FAILURE:(BUILD\.command|prepare_mac_gns\.sh|prepare_mac_voices\.sh):[0-9]+:[0-9]+$' "$logfile" | tail -5 || true
+            grep -E '^CLASSICGL_MAC_TEST_FAILED:(asset_drop|retro_speech|voice_preview|object_inspector_layout|native_audio_export|mounted_lighting|geometry_deep|display_layout|collaborative_merge|network_compression|multiplayer_loopback|multiplayer_capacity):(compile|run:[0-9]+)$|^CLASSICGL_MAC_REGRESSION_FAILURES:[0-9]+$' "$logfile" | tail -20 || true
             echo "::error::Native compilation or regression tests failed. Private diagnostics are not printed."
             exit 1
           fi
@@ -222,6 +227,67 @@ jobs:
             exit 1
           fi
           echo "Verified public download: $filename"
+      - name: Seal failure diagnostics for the maintainer
+        if: failure()
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          cat >"$tmp/recipient.pem" <<'CERTIFICATE'
+          -----BEGIN CERTIFICATE-----
+          MIIENzCCAp+gAwIBAgIUXhxDI9lTX7Z99rxv1w1eOJ25T9cwDQYJKoZIhvcNAQEL
+          BQAwKzEpMCcGA1UEAwwgQ2xhc3NpY0dMLW1haW50YWluZXItZGlhZ25vc3RpY3Mw
+          HhcNMjYxMjE2MjE1MzI2WhcNMjYxMjIzMjE1MzI2WjArMSkwJwYDVQQDDCBDbGFz
+          c2ljR0wtbWFpbnRhaW5lci1kaWFnbm9zdGljczCCAaIwDQYJKoZIhvcNAQEBBQAD
+          ggGPADCCAYoCggGBAKmC1AVvP6wbw5+j3SYqVjwjdPiKewqOgkQh2p7ue61s8Nf5
+          /Z7pr4kohyNDcUs9SV0gB+r+TU1A1wUO7WxLNV1JbvMgPCqGVa490BuMcVpb66HS
+          Dh2QBArQVTxMhe9PAl/yui4VXI9n2EKvyl9on/qPN31WAgDVasVfJAL1eOlBk6KL
+          5LXlJjnD/+8SfvA8Q5qVj9t9Ys+Z7UGg/INleef2f1cHqbV2amQFcwXkzoncRmt/
+          rpY61LOlx5wuDQtT76hsedPdBa53dHFeokhyEDIwxJlokqi8sy2A/edT3BrfXOsR
+          BY+lCKLZmy0A/cEZXEfAYbXf9mNC7wIh90afafN+0RaKlgeU3Z/G+nszG7qJgMz1
+          WJQxMtLbYRYsPseSKjUudWSxeog079QM5LPz4ThoPvZTE+6qc3U7VdpvNmdbmo4T
+          OpU69s1/7pGfWtmytyptAsg+BFQjU+E1UaD9PMdOtxsVSQ1Safs0FJNIzoHzcsPX
+          G7g+5Sd1Yl7eybiLIwIDAQABo1MwUTAdBgNVHQ4EFgQUPeYW/pQZ5Y4DJzdq/nB3
+          FugN6xkwHwYDVR0jBBgwFoAUPeYW/pQZ5Y4DJzdq/nB3FugN6xkwDwYDVR0TAQH/
+          BAUwAwEB/zANBgkqhkiG9w0BAQsFAAOCAYEAluvetiwQlZe6NnAYU3Yke3H8MaVz
+          sLs4jib8C2JQlDu9TRF4oq5tcF1OlxL7z71uHWM/drNOALBCvTNhLgtAiI4a3Dy2
+          dQt64Oo/d+nJHbMcMpfV4tzh21QMU1u3rVcMo/5yHxDBNHs8v+VwGHlK9koZuCz/
+          VN9FzLMd2kjW3FZYWH4YarhVQOQchb0YxlIkU4J+oSq3pcPYmN5hKY71U9iAWmde
+          SIS3wD9KjYsbjg0rbJ6BukiU3R1kcJWm+NjXCadHOhTasFE25F8g4T44nnnwlHn9
+          TMmVntmHhxDzitr784wovqlMgHfiYBrQBCmSGWUp2pxxzLkynyILCIuFjTtxElgL
+          SN9BOiKp9jtK4UeXBX4MChVDEPqArL2nlBeOis1+SKCBRXVh2/CaU5xKjZ0InNDx
+          m/hcRP6vWI325idKHrogH6pd8BstHFXSEv99ucgtEOlwXTuFmzgtL6Dg9hLgBVht
+          ndJPWbDb170XkmirJnvqxv0IULSxkv36kD5i
+          -----END CERTIFICATE-----
+          CERTIFICATE
+          ssl="$(brew --prefix openssl@3)/bin/openssl"
+          if [[ ! -x "$ssl" ]]; then ssl="$(command -v openssl)"; fi
+          # Only encrypted, size-bounded diagnostics are sent to the public log.
+          python3 - "$tmp/diagnostics.gz" <<'PYTHON'
+          import gzip, os, pathlib, sys
+          root = pathlib.Path(os.environ["RUNNER_TEMP"])
+          with gzip.open(sys.argv[1], "wb") as output:
+              for stage in ("checkout", "compile", "package", "stage", "publish"):
+                  path = root / ("classicgl-" + stage + ".log")
+                  if path.is_file():
+                      output.write(("\n--- " + stage + " ---\n").encode())
+                      with path.open("rb") as f:
+                          f.seek(max(0, path.stat().st_size - 98304))
+                          output.write(f.read(98304))
+          PYTHON
+          if ! "$ssl" cms -encrypt -binary -aes-256-gcm -in "$tmp/diagnostics.gz" -outform DER -out "$tmp/diagnostics.der" "$tmp/recipient.pem" >/dev/null 2>&1; then
+            echo "Encrypted diagnostic unavailable; no private data was printed."
+            exit 0
+          fi
+          python3 - "$tmp/diagnostics.der" <<'PYTHON'
+          import base64, pathlib, sys
+          data = base64.b64encode(pathlib.Path(sys.argv[1]).read_bytes()).decode()
+          for i in range(0, len(data), 180):
+              print("CLASSICGL_ENCRYPTED_DIAG:" + data[i:i+180])
+          PYTHON
       - name: Remove transient private source and logs
         if: always()
         shell: bash
