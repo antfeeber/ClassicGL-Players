@@ -21,14 +21,12 @@ The updater recognizes older standalone installations and preview version folder
 
 ## macOS preview — Apple Silicon and Intel
 
-Native builds are prepared separately for the two Mac architectures. The links below become available after the first successful native build and package verification; an absent download means that architecture has not yet been published.
+**Mac preview availability:** A verified Mac package appears under the **ClassicGL macOS preview** release on the [player releases page](https://github.com/antfeeber/ClassicGL-Players/releases). Only download an architecture if its ZIP is actually listed; the release can appear before both architectures are available.
 
-| Mac type (Apple menu → About This Mac) | Download |
+| Mac type (Apple menu → About This Mac) | Package to look for |
 | --- | --- |
-| Apple M-series chip | [ClassicGL-Mac-Apple-Silicon.zip](https://github.com/antfeeber/ClassicGL-Players/releases/download/mac-crossplay-test/ClassicGL-Mac-Apple-Silicon.zip) |
-| Intel processor | [ClassicGL-Mac-Intel.zip](https://github.com/antfeeber/ClassicGL-Players/releases/download/mac-crossplay-test/ClassicGL-Mac-Intel.zip) |
-
-[Mac preview releases](https://github.com/antfeeber/ClassicGL-Players/releases/tag/mac-crossplay-test) (available after the first successful publication).
+| Apple M-series chip | `ClassicGL-Mac-Apple-Silicon.zip` |
+| Intel processor | `ClassicGL-Mac-Intel.zip` |
 
 Extract the correct ZIP and open **ClassicGL.app** in Finder. These preview apps are ad-hoc signed, not Apple Developer ID notarized, so macOS may warn about them. Do not disable security protections. The app stores worlds and settings in `~/Library/Application Support/ClassicGL`; the Mac updater offers verified newer apps alongside the current app and leaves the old app and game data intact.
 
