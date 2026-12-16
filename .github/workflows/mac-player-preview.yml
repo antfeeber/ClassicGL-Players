@@ -1,11 +1,8 @@
 name: Build Mac player previews (free standard runners)
 
 # Only trusted maintainers can dispatch from the public distribution repo.
-# One-time maintainer diagnostic. Private source is never uploaded.
+# No pull-request, fork, or push trigger. Private source is never uploaded.
 on:
-  push:
-    branches: [main]
-    paths: ['.github/workflows/mac-player-preview.yml']
   workflow_dispatch:
     inputs:
       architecture:
@@ -86,7 +83,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arch: ${{ fromJSON((github.event_name == 'push' || inputs.architecture == 'arm64') && '["arm64"]' || inputs.architecture == 'x86_64' && '["x86_64"]' || '["arm64","x86_64"]') }}
+        arch: ${{ fromJSON(inputs.architecture == 'arm64' && '["arm64"]' || inputs.architecture == 'x86_64' && '["x86_64"]' || '["arm64","x86_64"]') }}
     runs-on: ${{ matrix.arch == 'arm64' && 'macos-15' || 'macos-15-intel' }}
     environment: mac-preview
     # This job may write releases only in ClassicGL-Players, never in the private repo.
@@ -204,67 +201,6 @@ jobs:
             exit 1
           fi
           echo "Verified public download: $filename"
-      - name: Seal failure diagnostics for the maintainer
-        if: failure()
-        continue-on-error: true
-        shell: bash
-        run: |
-          set -euo pipefail
-          umask 077
-          tmp="$(mktemp -d)"
-          trap 'rm -rf "$tmp"' EXIT
-          cat >"$tmp/recipient.pem" <<'CERTIFICATE'
-          -----BEGIN CERTIFICATE-----
-          MIIEQTCCAqmgAwIBAgIUXkIBDKsM6LNpcRfvdzWJCzbYijEwDQYJKoZIhvcNAQEL
-          BQAwMDEuMCwGA1UEAwwlQ2xhc3NpY0dMLWVwaGVtZXJhbC1idWlsZC1kaWFnbm9z
-          dGljczAeFw0yNjEyMTYxODE3MjRaFw0yNjEyMTkxODE3MjRaMDAxLjAsBgNVBAMM
-          JUNsYXNzaWNHTC1lcGhlbWVyYWwtYnVpbGQtZGlhZ25vc3RpY3MwggGiMA0GCSqG
-          SIb3DQEBAQUAA4IBjwAwggGKAoIBgQCkwF8IrmgSPtC/uFvKiGP+UXHxcFIX9SmC
-          k2AB2pi/qGCrHE7wKC9AlQ/t5jhWvJ4rea4PncA6ZICoPCKT8cr49aWQRT0e3+D8
-          ppjwEM0D2jFnYPTZk10hCzzle4Xttb324mNKYOVMp98G2J0I6y0bPmQFCnyGbXaR
-          6OYLxATewf8fyHfcexJTXsPhe49rEN2UY+2zwRPe/VSPBlYYiCK5oxDyxCcYm+FQ
-          6yjsb8CDEJliFXD00eF/989oz+BU69zNUGn1aySbzmyvV1CQRgaA917LaucGcKj2
-          Dz29Jr0wZA/SL9YwHWJhp+L0LTIvTSjEN9S1Zz7Hh9QUIPnNVIAXUuu5nv+wB1w2
-          RvXPuR0iknAahuumlRfMjGhXp1dXvQY3qenMDUHYxH1DPaUV+i5BiTk2eSNgrYpJ
-          rc14YLDjJ+QO+TlqwW65cVI6R+5VxJGcV04a1I3GkB4GLivy2AcNBRTl8oFjRJfu
-          WQAJwjTkSQ1fG2nXdZ4S2puhgSQTljECAwEAAaNTMFEwHQYDVR0OBBYEFHzr9xK5
-          xEoHwk844I7iCXpFyyHLMB8GA1UdIwQYMBaAFHzr9xK5xEoHwk844I7iCXpFyyHL
-          MA8GA1UdEwEB/wQFMAMBAf8wDQYJKoZIhvcNAQELBQADggGBAAd6xLX0xtc1QNu4
-          47ZSDxd1H3E1ZEV2P/3U5K8sNXgfRY7mOFDw2Ia/cjNJED/Ov69/tH4bhvDp/vkL
-          qpOUz55LYBhEUhtVzUZmi5vR29vIN0QdIA0S5vZFanv/tzGkj0T/EpmFV4AbPlrw
-          ZsntbyCZ9pl5YM1MEnEhoJqqTOPQWnBAhcmIkF1l5WRYuqkjnc3t4jA7Qhwdqr5/
-          x15afPmfihY4Hk60NBPPnV3VF/KNQG8bmNk2am5+PiBtW3R4+SM0B9U/bITdtB9O
-          AnjJ8if4aKMNRCrXB2mX+vO4A1OAfXV230Dp1dzzMYvQepZAikTI2qzxfXZlhuCk
-          XTPwjafGUfAPjqEsFgNJwn9Bi2cxnACbHGn+Ek7QQoeRoy/Azr8U5LvE63s9ckme
-          jKS+jmQ4K7MkPofWVcMwfdPJAOSE/P+SCJEPtKvFL/IyaI88e9GoKyWhjuISoM+k
-          ha48XorOhtGH+8xIp2yXsy7UIOA44amqVsqamD5TkPQVdB1FKQ==
-          -----END CERTIFICATE-----
-          CERTIFICATE
-          ssl="$(brew --prefix openssl@3)/bin/openssl"
-          if [[ ! -x "$ssl" ]]; then ssl="$(command -v openssl)"; fi
-          # Only encrypted, size-bounded diagnostics are sent to the public log.
-          python3 - "$tmp/diagnostics.gz" <<'PYTHON'
-          import gzip, os, pathlib, sys
-          root = pathlib.Path(os.environ["RUNNER_TEMP"])
-          with gzip.open(sys.argv[1], "wb") as output:
-              for stage in ("checkout", "compile", "package", "stage", "publish"):
-                  path = root / ("classicgl-" + stage + ".log")
-                  if path.is_file():
-                      output.write(("\n--- " + stage + " ---\n").encode())
-                      with path.open("rb") as f:
-                          f.seek(max(0, path.stat().st_size - 98304))
-                          output.write(f.read(98304))
-          PYTHON
-          if ! "$ssl" cms -encrypt -binary -aes-256-gcm -in "$tmp/diagnostics.gz" -outform DER -out "$tmp/diagnostics.der" "$tmp/recipient.pem" >/dev/null 2>&1; then
-            echo "Encrypted diagnostic unavailable; no private data was printed."
-            exit 0
-          fi
-          python3 - "$tmp/diagnostics.der" <<'PYTHON'
-          import base64, pathlib, sys
-          data = base64.b64encode(pathlib.Path(sys.argv[1]).read_bytes()).decode()
-          for i in range(0, len(data), 180):
-              print("CLASSICGL_ENCRYPTED_DIAG:" + data[i:i+180])
-          PYTHON
       - name: Remove transient private source and logs
         if: always()
         shell: bash
