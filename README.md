@@ -30,7 +30,7 @@ The updater recognizes older standalone installations and preview version folder
 
 Extract the correct ZIP and open **ClassicGL.app** in Finder. These preview apps are ad-hoc signed, not Apple Developer ID notarized, so macOS may warn about them. Do not disable security protections. The app stores worlds and settings in `~/Library/Application Support/ClassicGL`; the Mac updater offers verified newer apps alongside the current app and leaves the old app and game data intact.
 
-Mac builds use the same core simulation, physics and multiplayer protocol as the Windows preview. Use matching source revisions for multiplayer; real cross-device gameplay and older macOS compatibility still require hardware testing. The Windows WebView2 interactive browser/display is not available on Mac; asset imports use Finder.
+Mac builds use the same core simulation, physics and multiplayer protocol as the Windows preview. Use matching source revisions for multiplayer; real cross-device gameplay and older macOS compatibility still require hardware testing. The in-game interactive Display object remains Windows WebView2-only. In v281 and newer, Sandbox → Elements → Browse opens the Mac’s default browser and the appropriate Finder import folder; use Save Image As to place textures in that folder. Earlier Mac previews use Finder for asset imports.
 
 ## Previous stable download
 
